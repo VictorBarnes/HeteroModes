@@ -22,20 +22,20 @@ print(len(hc_ids), len(scz_ids))
 
 #%% Load one map at a time and compute ongoing average
 
+maps = {"hc": [], "scz": []}
 for i, cohort in enumerate(["hc", "scz"]):
     if cohort == "hc":
         cohort_ids = hc_ids
     else:
         cohort_ids = scz_ids
 
-    all_maps = []
     for sub_id in cohort_ids:
         data_dir = f"/fs03/kg98/vbarnes/hcp-ep/sub-{sub_id}/MNINonLinear/Results"
         map_path = f"{data_dir}/space-fsLR_den-4k_hemi-L_desc-myelinmap-smooth-bc.func.gii"
         myelin_map = nib.load(map_path).darrays[0].data
-        all_maps.append(myelin_map[medmask])
+        maps[cohort].append(myelin_map[medmask])
     
-    avg_map = np.mean(all_maps, axis=0)
+    avg_map = np.mean(maps[cohort], axis=0)
     gii = construct_shape_gii(data=unmask(avg_map, medmask))
     nib.save(
         gii, PROJ_DIR / f"data/heteromaps/human/source-hcpep_desc-{cohort}-myelinmap_space-fsLR_den-4k_hemi-L.func.gii"

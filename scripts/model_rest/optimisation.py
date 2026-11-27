@@ -341,7 +341,7 @@ if __name__ == "__main__":
     # Parse and normalize arguments
     args = parse_arguments()
     # Define ID directory (before hmap-specific subdirectories)
-    id_dir = f'{PROJ_DIR}/results/model_rest/{args.species}/id-{args.id}'
+    id_dir = f'{PROJ_DIR}/results/model_rest/{args.species}/hetero/id-{args.id}'
     # Save and check run configuration
     save_run_config(args, id_dir)
 
@@ -377,18 +377,18 @@ if __name__ == "__main__":
     # Setup parcellation and surface
     parc = None
     if args.parc is not None:
-        if args.den != "32k":
-            raise ValueError("Parcel-based models must be run at 32k density and then "
-                             "parcellated. This ensures maximal accuracy.")
+        # if args.den != "32k":
+        #     raise ValueError("Parcel-based models must be run at 32k density and then "
+        #                      "parcellated. This ensures maximal accuracy.")
         if args.species != "human":
             raise ValueError("Parcellation is only valid for human species.")
         
         parc = nib.load(
             f"{PROJ_DIR}/data/parcellations/parc-{args.parc}_space-fsLR_"
-            f"den-32k_hemi-L.label.gii"
+            f"den-{args.den}_hemi-L.label.gii"
         ).darrays[0].data.astype(int)
 
-        space_desc = f"space-fsLR_den-32k_parc-{args.parc}"
+        space_desc = f"space-fsLR_den-{args.den}_parc-{args.parc}"
         medmask = parc != 0
     else:
         space_desc = f"space-fsLR_den-{args.den}"
@@ -421,13 +421,13 @@ if __name__ == "__main__":
             null_id = int(split[2])
             
             if args.parc is not None:
-                space_desc_null = f"space-fsLR_den-32k" # must be fslr and 32k
+                space_desc_null = f"space-fsLR_den-{args.den}" # must be fslr
             else:
                 space_desc_null = space_desc
             hmap = np.load(
                 f"{PROJ_DIR}/data/nulls/{args.species}/data-{args.hmap_label}_{space_desc_null}_hemi-L_"
                 f"nmodes-500_nnulls-1000_nulls_resample-True.npy"
-            )[:, null_id]
+            )[null_id, :]
 
             out_dir = (
                 f'{id_dir}/'
