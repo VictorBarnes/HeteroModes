@@ -414,7 +414,7 @@ def _load_empirical_fit_outputs(
                 # Find the index of the requested subject
                 fc_index = np.where(subj_ids == level.removeprefix("sub-"))[0][0]
                 # Load only the specific subject's FC
-                outputs["fc"] = np.asarray(f[f"fc_indiv"][:, :, fc_index], dtype=np.float32)
+                outputs["fc"] = np.asarray(f["fc_indiv"][:, :, fc_index], dtype=np.float32)
         else:   
             with h5py.File(fc_file, "r") as f:
                 outputs["fc"] = np.asarray(f["fc_group"], dtype=np.float32)

@@ -18,7 +18,7 @@ dependencies = [
     "scipy>=1.13.1",
     "tqdm>=4.67.1",
     "ipykernel>=7.1.0",
-    "neuromodes @ git+https://github.com/VictorBarnes/neuromodes.git@feature/anisotropy",
+    "neuromodes @ git+https://github.com/VictorBarnes/neuromodes.git@feat/anisomodes",
 ]
 
 [project.optional-dependencies]
