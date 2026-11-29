@@ -19,6 +19,7 @@ from nsbutils.plotting_pyvista import plot_surf
 from heteromodes.restingstate import calc_hilbert
 from heteromodes.utils import get_project_root, load_hmap
 
+from memory_profiler import profile
 
 PROJ_DIR = get_project_root()
 DT_EMP = 0.72  # TR in seconds
@@ -79,7 +80,6 @@ def _load_empirical_fmri(subj_id: str, visit: str, sessions: list, medmask: np.n
                 / f"rfMRI_REST{session}_{acquisition}_Atlas_MSMAll_hp2000_clean_rclean_tclean_{den}.L.func.gii"
             )
             bold = np.asarray(nib.load(str(bold_path)).agg_data(), dtype=np.float64)[:, medmask].T
-            print(bold.dtype)
             # Perform GSR
             # bold = bold - np.mean(bold, axis=0, keepdims=True)
             # z-score
@@ -200,6 +200,7 @@ def amplitude_similarity(a, b, mass):
 
 
 #%%
+# @profile
 def main():
     args = parse_args()
 
@@ -259,7 +260,7 @@ def main():
     n_runs = args.n_runs
 
     downsample_factor = DT_EMP / dt_model
-    nt_model = int(NT_EMP * downsample_factor * n_runs) + int(TSTEADY)
+    nt_model = int(NT_EMP * downsample_factor) + int(TSTEADY)
     print(nt_model)
 
     solver = EigenSolver(
