@@ -19,6 +19,7 @@ dependencies = [
     "tqdm>=4.67.1",
     "ipykernel>=7.1.0",
     "neuromodes @ git+https://github.com/VictorBarnes/neuromodes.git@feat/anisomodes",
+    "optuna>=5.1.0",
 ]
 
 [project.optional-dependencies]

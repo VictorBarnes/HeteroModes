@@ -201,7 +201,7 @@ def analyze_bold(bold, dt_emp=0.72, band_freq=(0.01, 0.1),
             outputs['cpcs'] = V.T.astype(np.complex64)
             
         if "fcd_ks" in metrics:
-            fcd = [calc_fcd_efficient(bold[:, :, i], fnq=fnq, band_freq=band_freq).astype(np.float32)
+            fcd = [calc_fcd(bold[:, :, i], fnq=fnq, band_freq=band_freq).astype(np.float32)
                    for i in range(bold.shape[2])]
             outputs['fcd'] = np.array(fcd, dtype=np.float32).T
 
@@ -330,42 +330,66 @@ def calc_hilbert(bold, fnq, band_freq=(0.01, 0.1), k=2):
     return hilbert(bold_filtered, axis=1)
 
 
-def calc_fcd_efficient(bold, fnq, band_freq=(0.01, 0.1), n_avg=3, 
-                       chunk_size=50, metric="phase"):
+def calc_fcd(bold, fnq, band_freq=(0.04, 0.07), win_len=10, win_step=2,
+                        time_chunk_size=100, edge_chunk_size=100_000, metric="phase",
+                        verbose=False):
     """
-    Calculate FCD using memory-efficient chunked processing.
-    
-    This implementation processes time series in chunks to reduce memory usage
-    for large datasets.
-    
+    Calculate FCD using block-windowed synchrony with memory-efficient chunking.
+
+    This implementation uses discrete, overlapping windows of length win_len
+    and step win_step. Synchrony is averaged within each window rather than
+    smoothed at every timepoint, so the number of output windows is
+    approximately (nt_trunc - win_len) // win_step + 1 instead of nt_trunc.
+    This brings the method in line with the standard windowed-FCD construction
+    while retaining the phase/amplitude synchrony metric and chunked edge/time 
+    processing.
+
+    Both time and edges are processed in chunks and row normalization is
+    deferred until after accumulation, so the full (n_windows, n_edges)
+    synchrony matrix is never held in memory at once.
+
     Parameters
     ----------
     bold : np.ndarray
         BOLD time series with shape (n_regions, n_timepoints).
     fnq : float
         Nyquist frequency in Hz.
-    band_freq : tuple, default=(0.01, 0.1)
+    band_freq : tuple, default=(0.04, 0.07)
         Frequency band (low, high) in Hz for bandpass filtering.
-    n_avg : int, default=3
-        Number of timepoints to average for sliding window.
-    chunk_size : int, default=50
-        Number of timepoints to process per chunk.
+    win_len : int, default=10
+        Window length in samples over which synchrony is averaged.
+    win_step : int, default=5
+        Step size in samples between consecutive window starts. win_step
+        < win_len gives overlapping windows; win_step == win_len gives
+        non-overlapping windows.
+    time_chunk_size : int, default=50
+        Number of raw timepoints to process per chunk when computing
+        instantaneous synchrony prior to windowing.
+    edge_chunk_size : int, default=100_000
+        Number of edges to process per chunk. Controls peak memory
+        (n_windows * edge_chunk_size * 4 bytes for float32).
     metric : str, default="phase"
         Metric to use: "phase" or "amplitude".
-    
+    verbose : bool, default=False
+        Print timing information.
+
     Returns
     -------
     fcd_upper : np.ndarray
         Upper triangular FCD matrix values.
     """
-    if n_avg < 1:
-        raise ValueError("n_avg must be greater than 0")
+    if win_len < 1:
+        raise ValueError("win_len must be greater than 0")
+    if win_step < 1:
+        raise ValueError("win_step must be greater than 0")
+    if win_step > win_len:
+        raise ValueError("win_step should not exceed win_len (this would skip timepoints)")
 
     bold = bold.astype(np.float32, copy=False)
     n_regions, nt = bold.shape
-    
-    # Extract phase or amplitude from analytic signal
-    analytic = calc_hilbert(bold, fnq, band_freq=band_freq, k=2)
+
+    bold_filtered = filter_bold(bold, fnq, band_freq=band_freq, k=2)
+    analytic = hilbert(bold_filtered, axis=1)
     if metric == "amplitude":
         signal = np.abs(analytic)
     elif metric == "phase":
@@ -373,47 +397,63 @@ def calc_fcd_efficient(bold, fnq, band_freq=(0.01, 0.1), n_avg=3,
     else:
         raise ValueError("Invalid metric. Choose 'amplitude' or 'phase'.")
 
-    # Remove edge artifacts
-    t_trunc = np.arange(9, nt - 9)
-    nt_trunc = len(t_trunc)
-    signal_trunc = signal[:, t_trunc]
+    signal_trunc = np.ascontiguousarray(signal[:, 9:nt - 9], dtype=np.float32)
+    nt_trunc = signal_trunc.shape[1]
+
+    if nt_trunc < win_len:
+        raise ValueError(
+            f"Truncated time series ({nt_trunc} samples) is shorter than win_len ({win_len})."
+        )
 
     triu_i, triu_j = np.triu_indices(n_regions, k=1)
     n_edges = len(triu_i)
 
-    # Pre-allocate normalized synchrony matrix
-    n_windows = nt_trunc - n_avg - 1
-    p_mat = np.empty((n_windows, n_edges), dtype=np.float32)
+    # Window start indices define the windowed timeline. Each window
+    # [w, w + win_len) is averaged into one synchrony vector.
+    window_starts = np.arange(0, nt_trunc - win_len + 1, win_step)
+    n_windows = len(window_starts)
 
-    # Process in chunks to reduce memory footprint
-    for chunk_start in range(0, nt_trunc, chunk_size):
-        chunk_end = min(chunk_start + chunk_size, nt_trunc)
-        chunk_size_actual = chunk_end - chunk_start
+    # Accumulators only, never the full (n_windows, n_edges) matrix
+    fcd_mat = np.zeros((n_windows, n_windows), dtype=np.float32)
+    norms_sq = np.zeros(n_windows, dtype=np.float32)
 
-        # Compute synchrony for current chunk
-        synchrony_chunk = np.empty((chunk_size_actual, n_edges), dtype=np.float32)
-        for i in range(chunk_size_actual):
-            signal_t = signal_trunc[:, chunk_start + i]
-            synchrony_mat = np.cos(signal_t[:, None] - signal_t[None, :])
-            synchrony_chunk[i, :] = synchrony_mat[triu_i, triu_j]
+    for e_start in range(0, n_edges, edge_chunk_size):
+        e_end = min(e_start + edge_chunk_size, n_edges)
+        ei = triu_i[e_start:e_end]
+        ej = triu_j[e_start:e_end]
+        n_edges_chunk = e_end - e_start
 
-        # Apply sliding window averaging within chunk
-        for i in range(chunk_size_actual):
-            global_t = chunk_start + i
-            if global_t < n_windows:
-                start_idx = max(0, global_t - chunk_start)
-                end_idx = min(chunk_size_actual, global_t + n_avg - chunk_start)
+        # Raw instantaneous synchrony for this edge chunk, all timepoints
+        synchrony_full = np.empty((nt_trunc, n_edges_chunk), dtype=np.float32)
 
-                if end_idx > start_idx:
-                    avg_sync = np.mean(synchrony_chunk[start_idx:end_idx, :], axis=0)
-                    norm_val = np.sqrt(np.sum(avg_sync ** 2))
-                    
-                    p_mat[global_t, :] = avg_sync / norm_val if norm_val > 1e-6 else 0.0
+        for t_start in range(0, nt_trunc, time_chunk_size):
+            t_end = min(t_start + time_chunk_size, nt_trunc)
+            n_time_chunk = t_end - t_start
 
-    # Compute temporal correlation of synchrony patterns
-    fcd_mat = p_mat @ p_mat.T
+            for i in range(n_time_chunk):
+                signal_t = signal_trunc[:, t_start + i]
+                diff = signal_t[ei] - signal_t[ej]
+                synchrony_full[t_start + i, :] = np.cos(diff, out=diff)
+
+        # Average instantaneous synchrony within each block window
+        phase_chunk = np.empty((n_windows, n_edges_chunk), dtype=np.float32)
+        for w_idx, w_start in enumerate(window_starts):
+            phase_chunk[w_idx, :] = synchrony_full[w_start:w_start + win_len, :].mean(axis=0)
+
+        # Accumulate this edge chunk's contribution to the Gram matrix
+        # and to each row's squared norm, deferring normalization until
+        # all edge chunks have been processed.
+        norms_sq += np.sum(phase_chunk ** 2, axis=1)
+        fcd_mat += phase_chunk @ phase_chunk.T
+
+    # (a / ||a||) . (b / ||b||) = (a . b) / (||a|| ||b||), applied after
+    # accumulating the dot products across all edge chunks.
+    norms = np.sqrt(norms_sq)
+    norms[norms < 1e-6] = 1.0
+    fcd_mat /= np.outer(norms, norms)
+
     triu_ind = np.triu_indices(fcd_mat.shape[0], k=1)
-    
+
     return fcd_mat[triu_ind]
 
 
