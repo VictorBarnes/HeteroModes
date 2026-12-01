@@ -80,8 +80,6 @@ def _load_empirical_fmri(subj_id: str, visit: str, sessions: list, medmask: np.n
             )
             bold = np.asarray(nib.load(str(bold_path)).agg_data(), dtype=np.float64)[:, medmask].T
             print(bold.dtype)
-            # Perform GSR
-            # bold = bold - np.mean(bold, axis=0, keepdims=True)
             # z-score
             bold_z = zscore(bold, axis=1)#.astype(np.float64, copy=False)
             print(bold_z.dtype)
@@ -93,7 +91,7 @@ def _load_empirical_fmri(subj_id: str, visit: str, sessions: list, medmask: np.n
                     f"expected ({np.sum(medmask)}, 1200)"
                 )
             bold_data.append(bold_z)
-    return zscore(np.concatenate(bold_data, axis=1), axis=1).astype(np.float64, copy=False)
+    return np.concatenate(bold_data, axis=1).astype(np.float64, copy=False)
 
 def _load_plot_surf_dict(surf_path: str) -> Dict[str, Dict[str, np.ndarray]]:
     surf_gii = nib.load(surf_path)
