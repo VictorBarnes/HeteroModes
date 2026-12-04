@@ -901,6 +901,10 @@ def _save_optuna_visualizations(
         study,
         params=list(free_param_names),
     )
+    objective_contour.update_layout(
+        width=1000,
+        height=1000,
+    )
     objective_contour.write_html(
         str(output_dir / "parameter_contour.html")
     )
@@ -912,6 +916,14 @@ def _save_optuna_visualizations(
                 trial.user_attrs[metric_name]
             ),
             target_name=metric,
+        )
+        # Flip the color bar on every contour trace
+        metric_contour.for_each_trace(
+            lambda t: t.update(reversescale=not t.reversescale), selector=dict(type="contour")
+        )
+        metric_contour.update_layout(
+            width=1000,
+            height=1000,
         )
         metric_contour.write_html(
             str(output_dir / f"parameter_contour_{metric}.html")
