@@ -263,7 +263,6 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--band_freq", type=float, nargs=2, default=(0.01, 0.1))
     parser.add_argument("--n_modes", type=int, default=400)
     parser.add_argument("--dt_model", type=float, default=0.005)
-    parser.add_argument("--smoothit", type=int, default=10)
     parser.add_argument(
         "--dtype", choices=("float32", "float64"), default="float64"
     )
@@ -417,48 +416,53 @@ def _load_subject_map(
 
 def _prepare_solver_maps(
     solver: EigenSolver,
-    hetero_data: Optional[np.ndarray],
-    aniso_data: Optional[np.ndarray],
+    hetero_map: Optional[np.ndarray],
+    aniso_map: Optional[np.ndarray],
     params: Mapping[str, float],
-    args: argparse.Namespace,
-) -> tuple[Optional[np.ndarray], Optional[np.ndarray]]:
-    hetero_map = None
-    if hetero_data is not None:
-        hetero_map = sigmoid_rescale(
-            zscorew(hetero_data, mass=solver.mass),
+) -> tuple[
+    Optional[np.ndarray],
+    Optional[np.ndarray],
+    Optional[tuple[np.ndarray, np.ndarray]],
+]:
+    hetero_scaled = None
+    if hetero_map is not None:
+        hetero_scaled = sigmoid_rescale(
+            zscorew(hetero_map, mass=solver.mass),
             steepness=float(params["alpha"]),
             lower=0.0,
             upper=2.0,
         )
-    aniso_map = None
-    if aniso_data is not None:
-        aniso_map = solver.compute_gradient_aniso(
-            aniso_data,
+    aniso_factors = None
+    aniso_basis = None
+    if aniso_map is not None:
+        aniso_u1, aniso_u2, aniso_factors = solver.compute_gradient_aniso(
+            aniso_map,
             beta=float(params["beta"]),
-            smoothit=int(args.smoothit),
         )
-    return hetero_map, aniso_map
+        aniso_basis = (aniso_u1, aniso_u2)
+    return hetero_scaled, aniso_factors, aniso_basis
 
 
 def _simulate_bold(
     *,
     surf: Any,
     medmask: np.ndarray,
-    hetero_data: Optional[np.ndarray],
-    aniso_data: Optional[np.ndarray],
+    hetero_map: Optional[np.ndarray],
+    aniso_map: Optional[np.ndarray],
     params: Mapping[str, float],
     args: argparse.Namespace,
     n_runs: int,
 ) -> tuple[np.ndarray, EigenSolver]:
     dtype = np.float32 if args.dtype == "float32" else np.float64
     solver = EigenSolver(geometry=surf, mask=medmask, dtype=dtype)
-    hetero_map, aniso_map = _prepare_solver_maps(
-        solver, hetero_data, aniso_data, params, args
+    hetero_map, aniso_factors, aniso_basis = _prepare_solver_maps(
+        solver, hetero_map, aniso_map, params
     )
     solver.solve(
         n_modes=int(args.n_modes),
         hetero=hetero_map,
-        aniso=aniso_map,
+        aniso=aniso_factors,
+        aniso_basis=aniso_basis,
         seed=SEED,
     )
 
@@ -1009,23 +1013,23 @@ def main() -> None:
             raise FileNotFoundError(f"Subject surface not found: {surf_path}")
         surf = str(surf_path)
 
-    hetero_data = None
-    aniso_data = None
+    hetero_map = None
+    aniso_map = None
     if args.map_level == "group":
         if args.hetero != "homogeneous":
-            hetero_data = np.asarray(
+            hetero_map = np.asarray(
                 load_hmap(args.hetero, density=args.den)[medmask]
             )
         if args.aniso != "isotropic":
-            aniso_data = np.asarray(
+            aniso_map = np.asarray(
                 load_hmap(args.aniso, density=args.den)[medmask]
             )
     elif "myelinmap" in (args.hetero, args.aniso):
         subject_map = _load_subject_map(args.map_level, args.den, medmask)
         if args.hetero == "myelinmap":
-            hetero_data = subject_map
+            hetero_map = subject_map
         if args.aniso == "myelinmap":
-            aniso_data = subject_map
+            aniso_map = subject_map
 
     print(
         "Loading empirical fMRI series for subject "
@@ -1080,8 +1084,8 @@ def main() -> None:
             model_bold, solver = _simulate_bold(
                 surf=surf,
                 medmask=medmask,
-                hetero_data=hetero_data,
-                aniso_data=aniso_data,
+                hetero_map=hetero_map,
+                aniso_map=aniso_map,
                 params=params,
                 args=args,
                 n_runs=n_runs,
@@ -1145,8 +1149,8 @@ def main() -> None:
     best_bold, best_solver = _simulate_bold(
         surf=surf,
         medmask=medmask,
-        hetero_data=hetero_data,
-        aniso_data=aniso_data,
+        hetero_map=hetero_map,
+        aniso_map=aniso_map,
         params=best_params,
         args=args,
         n_runs=n_runs,
